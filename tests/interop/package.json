@@ -1,0 +1,10 @@
+{
+  "name": "bsv-brc-reference-client-interop",
+  "private": true,
+  "description": "Reference @bsv/sdk releases that tests/test_brc104_reference_client.py runs against the ASGI adapter",
+  "dependencies": {
+    "sdk-2.0.13": "npm:@bsv/sdk@2.0.13",
+    "sdk-2.8.11": "npm:@bsv/sdk@2.8.11",
+    "sdk-4.3.0": "npm:@bsv/sdk@4.3.0"
+  }
+}

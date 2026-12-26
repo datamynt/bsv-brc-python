@@ -140,6 +140,25 @@ identity = verify_auth_proof(
 See [`examples/brc138_auth.py`](examples/brc138_auth.py), and
 `examples/brc138_interop/` for the Python ⇄ TypeScript byte-compat proof.
 
+### BRC-103/104: what is tested
+
+CI runs `AuthFetch` from the reference TypeScript SDK against the adapter
+behind a real HTTP server, without certificates:
+
+| `@bsv/sdk` | Handshake, signed requests, signed replies | Empty replies (e.g. 204) |
+|---|---|---|
+| 4.3.0 | yes | yes |
+| 2.8.11 | yes | yes |
+| 2.0.13 | yes | no |
+
+Empty replies: the BRC-104 text says an empty body is signed with length `0`.
+2.0.13 does that, 2.8.11 and 4.3.0 use `-1`. One encoding cannot satisfy both,
+and the adapter follows the newer clients.
+
+Not tested against a reference client: certificate exchange, and the BRC-105
+payment flow on top of this login. Releases up to and including 0.4.0 do not
+work with these clients.
+
 ### BRC-105: Accept micropayments on any endpoint
 
 ```python
@@ -190,7 +209,7 @@ cert = issue(
 
 ## Roadmap
 
-- [x] BRC-103/104 — Mutual authentication (ASGI adapter over `bsv.auth`)
+- [x] BRC-103/104 — Mutual authentication, server side (ASGI adapter over `bsv.auth`), [tested against the reference client](#brc-103104-what-is-tested)
 - [x] BRC-138 — Single-use signed proofs (login in one request, `@bsv/auth`-compatible)
 - [x] BRC-22 — Server-side overlay topic submission (`/submit`)
 - [x] BRC-24 + `OverlayEngine` — Lookup services + a runnable overlay node
@@ -218,8 +237,15 @@ git clone https://github.com/datamynt/bsv-brc-python.git
 cd bsv-brc-python
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[starlette,dev]"
-pytest -v  # 235 tests
+pytest -v
 ```
+
+The BRC-104 tests against the reference client need Node, and are skipped
+without it:
+
+```bash
+npm ci --prefix tests/interop
+pytest tests/test_brc104_reference_client.py
 ```
 
 ## License
