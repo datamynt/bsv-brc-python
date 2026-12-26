@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -11,6 +12,10 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from bsv.auth.peer import Peer
+from bsv.auth.requested_certificate_set import (
+    RequestedCertificateSet,
+    RequestedCertificateTypeIDAndFieldList,
+)
 from bsv.keys import PrivateKey
 from bsv.wallet.wallet_impl import ProtoWallet
 
@@ -21,8 +26,11 @@ from bsv_brc.brc104.adapters.asgi import (
     _WalletShim,
     _auth_message_from_dict,
     _auth_message_to_dict,
+    _requested_certificates_to_dict,
     _response_slot,
+    _signed_path,
 )
+from bsv_brc.brc104.core.wire import select_request_headers, select_response_headers
 
 
 def _hello(_request):
@@ -123,6 +131,55 @@ def test_initial_request_handshake_returns_initial_response() -> None:
     assert response_data["identityKey"]
     # initialResponse must echo the client's initial_nonce as yourNonce.
     assert response_data["yourNonce"] == initial_request.initial_nonce
+    # An object even when nothing is requested; reference clients refuse null.
+    assert response_data["requestedCertificates"] == {"certifiers": [], "types": {}}
+
+
+def test_handshake_reply_carries_the_configured_certificate_request() -> None:
+    certifier = PrivateKey().public_key()
+    cert_type = bytes(range(32))
+    requested = RequestedCertificateSet(
+        [certifier], RequestedCertificateTypeIDAndFieldList({cert_type: ["name"]})
+    )
+    wire_shape = {
+        "certifiers": [certifier.hex()],
+        "types": {base64.b64encode(cert_type).decode("ascii"): ["name"]},
+    }
+    # The SDK object and the plain wire-shaped dict encode the same.
+    assert _requested_certificates_to_dict(requested) == wire_shape
+    assert _requested_certificates_to_dict(wire_shape) == wire_shape
+
+    server_wallet = _make_wallet()
+    client = TestClient(
+        AuthMiddleware(
+            _make_app(), wallet=server_wallet, certificates_to_request=requested
+        )
+    )
+    _peer, _wallet, reply = _drive_handshake(client, server_wallet.public_key)
+    assert reply["requestedCertificates"] == wire_shape
+
+
+def test_signed_path_is_the_path_as_sent() -> None:
+    assert _signed_path({"path": "/a b", "raw_path": b"/a%20b"}) == "/a%20b"
+    assert _signed_path({"path": "/a/b", "raw_path": b"/a%2Fb?x=1"}) == "/a%2Fb"
+    # raw_path is optional in ASGI.
+    assert _signed_path({"path": "/a b"}) == "/a%20b"
+    assert _signed_path({"path": "/blåbær", "raw_path": None}) == "/bl%C3%A5b%C3%A6r"
+    assert _signed_path({"path": ""}) == "/"
+
+
+def test_content_type_is_signed_in_requests_but_not_in_replies() -> None:
+    headers = [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("X-BSV-Example", "1"),
+        ("X-BSV-Auth-Nonce", "n"),
+        ("Cache-Control", "no-store"),
+    ]
+    assert select_response_headers(headers) == [("x-bsv-example", "1")]
+    assert select_request_headers(headers) == [
+        ("content-type", "application/json"),
+        ("x-bsv-example", "1"),
+    ]
 
 
 def _drive_handshake(client: TestClient, server_pub) -> tuple[Peer, ProtoWallet, dict]:
@@ -240,7 +297,13 @@ def test_general_message_roundtrip_signs_and_verifies() -> None:
     assert resp.headers.get("x-bsv-auth-identity-key")
     assert resp.headers.get("x-bsv-auth-signature")
     assert resp.headers.get("x-bsv-auth-request-id") == request_nonce_b64
-    assert resp.headers.get("x-bsv-auth-your-nonce") == outbound.nonce
+    # your-nonce names the client's session (its handshake nonce), so the
+    # client can find the session to verify the reply with.
+    client_session = client_peer.session_manager.get_session(
+        server_wallet.public_key.hex()
+    )
+    assert resp.headers.get("x-bsv-auth-your-nonce") == client_session.session_nonce
+    assert resp.headers.get("x-bsv-auth-your-nonce") != outbound.nonce
 
 
 def test_authenticated_request_exposes_identity_in_scope() -> None:

@@ -123,23 +123,16 @@ def build_request_payload(
 def select_response_headers(headers: Iterable[Tuple[str, str]]) -> list[Tuple[str, str]]:
     """Headers that go into a signed response payload.
 
-    auth_fetch's reader includes everything except the ``x-bsv-auth-*``
-    headers themselves (those are sent uninterpreted alongside the
-    payload). ``authorization`` is included; everything in ``x-bsv-*``
-    that is not auth-control is included.
+    Includes ``authorization`` and any ``x-bsv-*`` header that is not an
+    ``x-bsv-auth-*`` header. Unlike in requests, ``content-type`` is NOT
+    part of the signed response: clients rebuild the payload without it.
     """
     selected: list[Tuple[str, str]] = []
     for k, v in headers:
         key = k.lower()
         if key.startswith("x-bsv-auth"):
             continue
-        if (
-            key.startswith("x-bsv-")
-            or key == "authorization"
-            or key.startswith("content-type")
-        ):
-            if key.startswith("content-type"):
-                v = v.split(";")[0].strip()
+        if key.startswith("x-bsv-") or key == "authorization":
             selected.append((key, v))
     selected.sort(key=lambda x: x[0])
     return selected
@@ -156,6 +149,11 @@ def build_response_payload(
 
     The first 32 bytes echo the client's ``request_nonce`` so the
     client can match the signed payload to its outstanding request.
+
+    An empty body is written as length ``-1``. The BRC-104 text says ``0``,
+    but current reference clients (``@bsv/sdk`` 2.8.11 and 4.3.0) verify
+    against ``-1``, so following the text would break them. Do not change
+    this without running ``tests/interop``.
     Mirrors ``AuthFetch._try_parse_binary_general`` in reverse.
     """
     if len(request_nonce) != 32:

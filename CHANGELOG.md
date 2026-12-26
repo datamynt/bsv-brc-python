@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **BRC-104 now works with the reference TypeScript client** (`AuthFetch` in
+  `@bsv/sdk` 2.0.13, 2.8.11 and 4.3.0). Four things differed on the wire:
+  - The handshake reply sent `requestedCertificates: null`. It is now always
+    an object, and carries the configured `certificates_to_request`.
+  - `x-bsv-auth-your-nonce` in replies echoed the nonce of the request. It is
+    now the client's session nonce from the handshake.
+  - Replies were signed with `content-type` included. Clients rebuild the
+    payload without it.
+  - Requests were checked against the decoded path. They are now checked
+    against the path as sent, so `/a%20b` works. A client that signs the
+    decoded path is no longer accepted.
+- Empty replies are still signed with length `-1`, as `@bsv/sdk` 2.8.11 and
+  4.3.0 expect. `@bsv/sdk` 2.0.13 expects `0` and rejects them.
+
+### Added
+- `tests/test_brc104_reference_client.py`: runs those client versions against
+  the adapter, in CI as well. The README now says what is tested.
+
 ## [0.5.0] - 2026-08-17
 
 ### Added

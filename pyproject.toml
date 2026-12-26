@@ -27,7 +27,7 @@ starlette = ["starlette>=0.27"]
 # Running an overlay node needs the ASGI adapters (Starlette). SQLite
 # storage is stdlib, so this is currently an alias for `starlette`.
 overlay = ["starlette>=0.27"]
-dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "httpx>=0.24"]
+dev = ["pytest>=7.0", "pytest-asyncio>=0.21", "httpx>=0.24", "uvicorn>=0.23"]
 
 [project.urls]
 Repository = "https://github.com/datamynt/bsv-brc-python"
@@ -35,7 +35,7 @@ Issues = "https://github.com/datamynt/bsv-brc-python/issues"
 
 [tool.hatch.build.targets.sdist]
 include = ["src/bsv_brc", "tests", "docs", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.toml"]
-exclude = [".venv*", "venv", "build", "dist", "**/__pycache__", "*.pyc"]
+exclude = [".venv*", "venv", "build", "dist", "**/__pycache__", "*.pyc", "node_modules"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bsv_brc"]

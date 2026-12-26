@@ -39,6 +39,7 @@ import contextvars
 import json
 import threading
 from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import quote
 
 from bsv.auth.auth_message import AuthMessage
 from bsv.auth.peer import Peer
@@ -256,6 +257,41 @@ def _auth_message_from_dict(data: dict) -> AuthMessage:
     )
 
 
+def _requested_certificates_to_dict(requested: Any) -> dict:
+    """Encode a requested certificate set the way reference clients expect.
+
+    The wire shape is ``{"certifiers": [hex, ...], "types": {base64: [field,
+    ...]}}``. "Nothing requested" is that object with both members empty,
+    never ``null``: current reference clients refuse a handshake reply where
+    the member is missing or null.
+    """
+    if requested is None:
+        return {"certifiers": [], "types": {}}
+    if hasattr(requested, "to_json_dict"):
+        requested = requested.to_json_dict()
+    types: Any = {}
+    for name in ("types", "certificateTypes", "certificate_types"):
+        if requested.get(name):
+            types = requested[name]
+            break
+    if hasattr(types, "to_json_dict"):
+        types = types.to_json_dict()
+    return {
+        "certifiers": [
+            c.hex() if hasattr(c, "hex") else str(c)
+            for c in requested.get("certifiers") or []
+        ],
+        "types": {
+            (
+                base64.b64encode(k).decode("ascii")
+                if isinstance(k, (bytes, bytearray))
+                else k
+            ): list(fields or [])
+            for k, fields in types.items()
+        },
+    }
+
+
 def _auth_message_to_dict(message: AuthMessage) -> dict:
     """Encode an outbound AuthMessage into the JSON shape bsv.auth uses."""
     identity_key = getattr(message, "identity_key", None)
@@ -275,7 +311,9 @@ def _auth_message_to_dict(message: AuthMessage) -> dict:
         "initialNonce": getattr(message, "initial_nonce", "") or "",
         "yourNonce": getattr(message, "your_nonce", "") or "",
         "certificates": getattr(message, "certificates", None) or [],
-        "requestedCertificates": getattr(message, "requested_certificates", None),
+        "requestedCertificates": _requested_certificates_to_dict(
+            getattr(message, "requested_certificates", None)
+        ),
         "payload": list(payload) if payload else None,
         "signature": list(signature) if signature else None,
     }
@@ -307,6 +345,20 @@ def _request_has_auth_headers(scope: dict) -> bool:
         if k.lower().startswith(_AUTH_HEADER_PREFIX):
             return True
     return False
+
+
+def _signed_path(scope: dict) -> str:
+    """Return the request path as the client sent it, still percent-encoded.
+
+    Clients sign the encoded path (``/a%20b``), while ASGI's ``path`` is
+    already decoded (``/a b``). ``raw_path`` holds the original bytes but is
+    optional in ASGI, so fall back to re-encoding ``path``. Some servers
+    leave the query string on ``raw_path``; it is signed separately.
+    """
+    raw_path = scope.get("raw_path")
+    if raw_path:
+        return raw_path.split(b"?", 1)[0].decode("latin-1")
+    return quote(scope.get("path") or "/", safe="/:@!$&'()*+,;=~")
 
 
 def _get_auth_header(scope_headers: list[tuple[str, str]], name: str) -> Optional[str]:
@@ -437,6 +489,13 @@ class AuthMiddleware:
             return
 
         outbound = slot[0]
+        if (
+            outbound.message_type == "initialResponse"
+            and getattr(outbound, "requested_certificates", None) is None
+        ):
+            # Peer leaves the member unset on its reply; the client needs to
+            # see what this server was configured to ask for.
+            outbound.requested_certificates = self.peer.certificates_to_request
         await _send_json(send, 200, _auth_message_to_dict(outbound))
 
     async def _handle_general(self, scope: dict, receive, send) -> None:
@@ -499,7 +558,7 @@ class AuthMiddleware:
 
         # Reconstruct the bytes the client signed.
         method = scope.get("method", "GET")
-        path = scope.get("path", "/") or "/"
+        path = _signed_path(scope)
         query = (scope.get("query_string") or b"").decode("latin-1")
         request_payload = build_request_payload(
             request_nonce=request_nonce_bytes,
@@ -617,6 +676,9 @@ class AuthMiddleware:
             else str(server_identity)
         )
         server_nonce = getattr(outbound, "nonce", "") or ""
+        # The client's session nonce from the handshake, not the nonce of
+        # this request: it is how the client finds the session to verify with.
+        client_session_nonce = getattr(outbound, "your_nonce", "") or ""
         outbound_signature = getattr(outbound, "signature", b"") or b""
         signature_out_hex = (
             outbound_signature.hex()
@@ -638,7 +700,7 @@ class AuthMiddleware:
                 (b"x-bsv-auth-identity-key", server_identity_hex.encode("latin-1")),
                 (b"x-bsv-auth-message-type", b"general"),
                 (b"x-bsv-auth-nonce", server_nonce.encode("latin-1")),
-                (b"x-bsv-auth-your-nonce", nonce_b64.encode("latin-1")),
+                (b"x-bsv-auth-your-nonce", client_session_nonce.encode("latin-1")),
                 (b"x-bsv-auth-signature", signature_out_hex.encode("latin-1")),
                 (b"x-bsv-auth-request-id", request_id_b64.encode("latin-1")),
             ]
